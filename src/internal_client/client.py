@@ -5,6 +5,8 @@ from typing import Any
 import httpx
 import jwt
 
+from .exceptions import InternalClientError
+
 logger = logging.getLogger(__name__)
 
 
@@ -94,6 +96,7 @@ class InternalClient:
         request_id: str,
         params: dict[str, int] | None = None,
         json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> httpx.Response:
 
         started_at = time.monotonic()
@@ -105,18 +108,29 @@ class InternalClient:
         )
 
         try:
+            request_headers = self._get_headers(
+                user_context=user_context,
+                request_id=request_id,
+            )
+            if headers:
+                request_headers.update(headers)
+
             response = await self.client.request(
                 method,
                 path,
-                headers=self._get_headers(
-                    user_context=user_context,
-                    request_id=request_id,
-                ),
+                headers=request_headers,
                 params=params,
                 json=json,
             )
             elapsed = time.monotonic() - started_at
-            response.raise_for_status()
+            try:
+                response.raise_for_status()
+            except httpx.HTTPStatusError as exc:
+                raise InternalClientError(
+                    "Gateway request failed with status "
+                    f"{response.status_code}: {method}: {path}",
+                    response=response,
+                ) from exc
             logger.info(
                 "Gateway request completed: %s: %s -> %s in %s s",
                 method,
@@ -125,6 +139,17 @@ class InternalClient:
                 elapsed,
             )
             return response
+        except httpx.HTTPStatusError as exc:
+            elapsed = time.monotonic() - started_at
+
+            logger.exception(
+                "Gateway request failed: %s: %s -> %s in %s s",
+                method,
+                path,
+                exc.response.status_code,
+                elapsed,
+            )
+            raise
         except Exception:
             elapsed = time.monotonic() - started_at
 
@@ -144,6 +169,7 @@ class InternalClient:
         request_id: str,
         params: dict[str, int] | None = None,
         json: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> httpx.Response:
         return await self._request(
             method=method,
@@ -152,6 +178,7 @@ class InternalClient:
             request_id=request_id,
             params=params,
             json=json,
+            headers=headers,
         )
 
     async def close(self) -> None:

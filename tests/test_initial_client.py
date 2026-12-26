@@ -5,7 +5,7 @@ import httpx
 import jwt
 import pytest
 
-from src.internal_client import InternalClient
+from src.internal_client import InternalClient, InternalClientError
 
 
 def test_initial_client_is_singleton(initial_client):
@@ -111,20 +111,68 @@ async def test_request_success(initial_client):
 
 
 @pytest.mark.anyio
-async def test_request_http_error(initial_client):
+async def test_request_merges_extra_headers(initial_client):
     response = httpx.Response(
-        500,
+        200,
+        json={"ok": True},
         request=httpx.Request("GET", "http://localhost/test"),
     )
     initial_client.client.request = AsyncMock(return_value=response)
 
-    with pytest.raises(httpx.HTTPStatusError):
+    await initial_client._request(
+        method="GET",
+        path="/test",
+        user_context="test-token",
+        request_id="request-id",
+        headers={
+            "X-Timestamp": "1786960000",
+            "X-Nonce": "nonce",
+            "X-Signature": "signature",
+            "X-Service-Token": "custom-token",
+        },
+    )
+
+    initial_client.client.request.assert_awaited_once_with(
+        "GET",
+        "/test",
+        headers={
+            "X-Service-ID": "service_id",
+            "X-Service-Token": "custom-token",
+            "X-User-Context": "test-token",
+            "X-Request-ID": "request-id",
+            "X-Timestamp": "1786960000",
+            "X-Nonce": "nonce",
+            "X-Signature": "signature",
+        },
+        params=None,
+        json=None,
+    )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status_code", [400, 401, 404, 422, 500])
+async def test_request_http_error(initial_client, status_code):
+    response = httpx.Response(
+        status_code,
+        json={"detail": "error"},
+        request=httpx.Request("GET", "http://localhost/test"),
+    )
+    initial_client.client.request = AsyncMock(return_value=response)
+
+    with pytest.raises(InternalClientError) as exc_info:
         await initial_client._request(
             method="GET",
             path="/test",
             user_context="test-token",
             request_id="request-id",
         )
+
+    error = exc_info.value
+    assert isinstance(error, httpx.HTTPStatusError)
+    assert error.status_code == status_code
+    assert error.response is response
+    assert error.response.status_code == status_code
+    assert str(status_code) in str(error)
 
 
 @pytest.mark.anyio
@@ -179,6 +227,7 @@ async def test_request_passes_request_id(initial_client):
         request_id="request-id",
         params={"id": 123},
         json=None,
+        headers=None,
     )
 
 

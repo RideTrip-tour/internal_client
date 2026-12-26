@@ -87,6 +87,7 @@ response = await initial_client.request(
 | `path` | `str` | Путь API относительно `base_url` |
 | `user_context` | `str` | JWT с контекстом пользователя |
 | `params` | `dict[str, int] \| None` | Query-параметры запроса |
+| `headers` | `dict[str, str] \| None` | Дополнительные заголовки запроса |
 
 Пример получения JSON:
 
@@ -146,6 +147,27 @@ user_context = initial_client._build_user_context(claims)
 
 Добавлять эти заголовки вручную при использовании `request()` не требуется.
 
+Если сервису нужно передать свои заголовки (например, подпись запроса),
+их можно указать в необязательном параметре `headers`:
+
+```python
+response = await initial_client.request(
+    method="POST",
+    path="/api/admin/locations",
+    user_context=user_context,
+    request_id=request_id,
+    json={"name": "Москва"},
+    headers={
+        "X-Timestamp": timestamp,
+        "X-Nonce": nonce,
+        "X-Signature": signature,
+    },
+)
+```
+
+Переданные заголовки объединяются с автоматическими; при совпадении имён
+используется значение из `headers`.
+
 ## Таймауты
 
 По умолчанию HTTP-клиент использует таймаут `10` секунд.
@@ -190,8 +212,29 @@ async with asyncio.timeout(5.0):
 
 ## Обработка ошибок
 
-Библиотека вызывает `response.raise_for_status()` после выполнения запроса. Если сервер возвращает HTTP-ошибку, HTTPX выбрасывает соответствующее исключение.
-Ошибки запросов также записываются в лог самой библиотеки.
+Библиотека проверяет статус ответа после выполнения запроса. Если сервер возвращает HTTP-ошибку, HTTPX выбрасывает исключение, которое библиотека оборачивает в `InternalClientError` — наследника `httpx.HTTPStatusError`.
+`InternalClientError` сохраняет статус код и полный ответ, даже когда запрос завершился исключением:
+
+```python
+from internal_client import InternalClientError
+
+try:
+    response = await initial_client.request(
+        method="GET",
+        path="/api/profile",
+        user_context=user_context,
+        request_id=request_id,
+    )
+except InternalClientError as exc:
+    logger.warning("Gateway returned %s", exc.status_code)
+    raise
+except httpx.HTTPError:
+    # сеть, таймаут и другие ошибки без ответа
+    raise
+```
+
+`InternalClientError` можно перехватывать как `httpx.HTTPStatusError` и получать статус через `exc.response.status_code` или `exc.status_code`.
+Ошибки запросов также записываются в лог самой библиотеки вместе со статусом ответа, если он есть.
 
 ## Закрытие клиента
 
